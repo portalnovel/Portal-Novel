@@ -93,6 +93,7 @@ var tokenRota = 0;
 var CH_PERFIL = "webnovel_perfil";
 var CH_CONFIG = "webnovel_config";
 var CH_BACKUP = "webnovel_backup_capitulo";
+var capImagemSelecionada = "";
 var CH_TEMPO = "webnovel_tempo_leitura";
 
 var PALETAS = [["#FF9966", "#FF5E62"], ["#434343", "#1a1a1a"], ["#FF5E62", "#B0305C"], ["#F2994A", "#E65C00"], ["#2C3E50", "#4CA1AF"]];
@@ -268,7 +269,7 @@ async function buscarHistoria(id) {
 }
 
 async function listarCapitulos(historiaId, soPublicados, comTexto) {
-    var colunas = "id,historia_id,parte,ordem,titulo,publicado,publicado_em" + (comTexto ? ",texto" : "");
+    var colunas = "id,historia_id,parte,ordem,titulo,publicado,publicado_em,imagem_url" + (comTexto ? ",texto" : "");
     var q = db.from("capitulos").select(colunas).eq("historia_id", historiaId);
     if (soPublicados) q = q.eq("publicado", true);
     var r = await q.order("parte", { ascending: true }).order("ordem", { ascending: true }).order("id", { ascending: true });
@@ -1041,25 +1042,30 @@ function montarPartes() {
 }
 
 function prepararEditor() {
+    garantirEditorImagemCapitulo();
+    prepararImagemCapitulo();
     var cap = acharPorId(meusCapitulos, editandoId);
     if (!cap) editandoId = null;
 
     var parte = cap ? cap.parte : (meusCapitulos.length ? meusCapitulos[meusCapitulos.length - 1].parte : 1);
     var titulo = cap ? (cap.titulo || "") : "";
     var texto = cap ? (cap.texto || "") : "";
+    capImagemSelecionada = cap ? imagemSegura(cap.imagem_url || "") : "";
     var recuperou = false;
 
     var b = lerDados(CH_BACKUP, null);
-    if (b && b.id === editandoId && (b.titulo !== titulo || b.texto !== texto) && (b.texto || b.titulo)) {
+    if (b && b.id === editandoId && (b.titulo !== titulo || b.texto !== texto || b.imagem_url !== capImagemSelecionada) && (b.texto || b.titulo || b.imagem_url)) {
         parte = b.parte || parte;
         titulo = b.titulo || "";
         texto = b.texto || "";
+        capImagemSelecionada = imagemSegura(b.imagem_url || "");
         recuperou = true;
     }
 
     pegar("capParte").value = String(parte);
     pegar("capTitulo").value = titulo;
     pegar("capTexto").value = texto;
+    atualizarPreviaImagemCapitulo();
     pegar("contaPalavras").textContent = contar(texto);
     pegar("avisoCap").textContent = "";
     statusAutoSave(recuperou ? "Rascunho recuperado deste aparelho. Vamos sincronizá-lo quando você editar ou salvar." : "Salvamento automático ativo: guardamos neste aparelho enquanto você digita e sincronizamos com sua conta.", recuperou ? "pendente" : "");
@@ -1069,6 +1075,151 @@ function prepararEditor() {
     } else if (recuperou) {
         aviso("avisoCap", "Recuperamos um texto que não tinha sido salvo. Toque em Salvar capítulo.", true);
     }
+}
+
+function garantirEditorImagemCapitulo() {
+    if (pegar("capImagemArquivo")) return;
+    var texto = pegar("capTexto");
+    if (!texto || !texto.parentNode) return;
+
+    var boxEditor = criar("div", "capitulo-imagem-editor");
+    boxEditor.style.marginTop = "12px";
+
+    var rot = criar("label", "rot", "Imagem do capítulo");
+    boxEditor.appendChild(rot);
+
+    var label = document.createElement("label");
+    label.className = "btn claro mini";
+    label.htmlFor = "capImagemArquivo";
+    label.textContent = "🖼️ Escolher imagem";
+    boxEditor.appendChild(label);
+
+    var input = document.createElement("input");
+    input.type = "file";
+    input.id = "capImagemArquivo";
+    input.accept = "image/jpeg,image/png,image/webp,image/gif";
+    input.style.display = "none";
+    boxEditor.appendChild(input);
+
+    var box = document.createElement("div");
+    box.id = "capImagemBox";
+    box.style.cssText = "display:none;margin-top:10px";
+
+    var img = document.createElement("img");
+    img.id = "capImagemPrevia";
+    img.alt = "Prévia da imagem do capítulo";
+    img.style.cssText = "display:block;width:100%;max-height:420px;object-fit:contain;border-radius:10px;cursor:pointer";
+    box.appendChild(img);
+
+    var remover = document.createElement("button");
+    remover.type = "button";
+    remover.className = "btn perigo mini";
+    remover.id = "btnRemoverImagemCap";
+    remover.style.marginTop = "8px";
+    remover.textContent = "Remover imagem";
+    box.appendChild(remover);
+
+    var info = criar("p", "ajuda", "");
+    info.id = "capImagemInfo";
+    info.style.margin = "6px 0 0";
+    box.appendChild(info);
+    boxEditor.appendChild(box);
+
+    var ajuda = criar("p", "ajuda", "A imagem aparece no início do capítulo. Toque nela para ampliar.");
+    ajuda.style.margin = "6px 0 0";
+    boxEditor.appendChild(ajuda);
+
+    texto.parentNode.insertBefore(boxEditor, texto.nextSibling);
+}
+
+function atualizarPreviaImagemCapitulo() {
+    var box = pegar("capImagemBox");
+    var img = pegar("capImagemPrevia");
+    var info = pegar("capImagemInfo");
+    var remover = pegar("btnRemoverImagemCap");
+    if (!box || !img) return;
+    var url = imagemSegura(capImagemSelecionada);
+    if (!url) {
+        box.style.display = "none";
+        img.removeAttribute("src");
+        if (info) info.textContent = "";
+        return;
+    }
+    img.src = url;
+    box.style.display = "block";
+    if (info) info.textContent = "Imagem selecionada. Salve o capítulo para sincronizar.";
+    if (remover) remover.style.display = "inline-block";
+}
+
+function abrirImagemCapitulo(url) {
+    url = imagemSegura(url);
+    if (!url) return;
+    var fundo = criar("div", "capitulo-imagem-modal");
+    fundo.style.cssText = "position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.92);display:flex;align-items:center;justify-content:center;padding:18px;cursor:pointer";
+    var img = document.createElement("img");
+    img.src = url;
+    img.alt = "Imagem do capítulo";
+    img.style.cssText = "max-width:100%;max-height:100%;object-fit:contain;border-radius:8px;cursor:default";
+    fundo.appendChild(img);
+    fundo.addEventListener("click", function (e) { if (e.target === fundo) fundo.remove(); });
+    document.body.appendChild(fundo);
+}
+
+function prepararImagemCapitulo() {
+    var input = pegar("capImagemArquivo");
+    var btnRemover = pegar("btnRemoverImagemCap");
+    var previa = pegar("capImagemPrevia");
+    if (!input || input.dataset.pronto === "1") return;
+    input.dataset.pronto = "1";
+    input.addEventListener("change", function () {
+        var arquivo = input.files && input.files[0];
+        if (!arquivo) return;
+        if (!/^image\/(jpeg|png|webp|gif)$/i.test(arquivo.type)) {
+            aviso("avisoCap", "Escolha uma imagem JPG, PNG, WEBP ou GIF.", true);
+            input.value = "";
+            return;
+        }
+        var leitor = new FileReader();
+        leitor.onload = function (ev) {
+            var img = new Image();
+            img.onload = function () {
+                var maxLado = 1200;
+                var w = img.width, h = img.height;
+                if (w > maxLado || h > maxLado) {
+                    if (w > h) { h = Math.round((h * maxLado) / w); w = maxLado; }
+                    else { w = Math.round((w * maxLado) / h); h = maxLado; }
+                }
+                var canvas = document.createElement("canvas");
+                canvas.width = w; canvas.height = h;
+                var ctx = canvas.getContext("2d");
+                ctx.drawImage(img, 0, 0, w, h);
+                var qualidade = 0.82;
+                var dataUrl = canvas.toDataURL("image/webp", qualidade);
+                while (Math.round((dataUrl.length * 3) / 4) > 250000 && qualidade > 0.35) {
+                    qualidade -= 0.08;
+                    dataUrl = canvas.toDataURL("image/webp", qualidade);
+                }
+                var kb = Math.round((dataUrl.length * 3) / 4 / 1024);
+                if (kb > 250) {
+                    aviso("avisoCap", "Essa imagem ficou muito pesada (" + kb + " KB). Escolha uma imagem menor.", true);
+                    return;
+                }
+                capImagemSelecionada = dataUrl;
+                atualizarPreviaImagemCapitulo();
+                aviso("avisoCap", "Imagem pronta: " + w + "×" + h + " px (" + kb + " KB). Salve o capítulo.", false);
+            };
+            img.onerror = function () { aviso("avisoCap", "Não foi possível ler essa imagem.", true); };
+            img.src = ev.target.result;
+        };
+        leitor.readAsDataURL(arquivo);
+    });
+    if (btnRemover) btnRemover.addEventListener("click", function () {
+        capImagemSelecionada = "";
+        input.value = "";
+        atualizarPreviaImagemCapitulo();
+        aviso("avisoCap", "Imagem removida. Salve o capítulo para confirmar.", false);
+    });
+    if (previa) previa.addEventListener("click", function () { abrirImagemCapitulo(capImagemSelecionada); });
 }
 
 function enfileirarSalvar(avisar) {
@@ -1101,9 +1252,9 @@ async function salvarCap(avisar) {
     if (!cap) {
         var ordem = 0;
         meusCapitulos.forEach(function (c) { if (c.parte === parte && c.ordem >= ordem) ordem = c.ordem + 1; });
-        r = await db.from("capitulos").insert({ historia_id: minhaHistoria.id, parte: parte, ordem: ordem, titulo: titulo, texto: texto, publicado: false }).select().single();
+        r = await db.from("capitulos").insert({ historia_id: minhaHistoria.id, parte: parte, ordem: ordem, titulo: titulo, texto: texto, imagem_url: capImagemSelecionada || "", publicado: false }).select().single();
     } else {
-        r = await db.from("capitulos").update({ parte: parte, titulo: titulo, texto: texto }).eq("id", cap.id).select().single();
+        r = await db.from("capitulos").update({ parte: parte, titulo: titulo, texto: texto, imagem_url: capImagemSelecionada || "" }).eq("id", cap.id).select().single();
     }
 
     if (r.error) {
@@ -1141,7 +1292,8 @@ function aoDigitar() {
         id: editandoId,
         parte: parseInt(pegar("capParte").value, 10) || 1,
         titulo: pegar("capTitulo").value.trim(),
-        texto: pegar("capTexto").value
+        texto: pegar("capTexto").value,
+        imagem_url: capImagemSelecionada || ""
     });
     statusAutoSave(guardouLocal ? "Alterações guardadas neste aparelho. Sincronizando em instantes..." : "Não foi possível guardar neste aparelho. Salve na sua conta agora.", guardouLocal ? "pendente" : "erro");
     clearTimeout(temporizador);
@@ -2134,7 +2286,7 @@ async function prepararLeitor(token) {
         return;
     }
 
-    var rc = await db.from("capitulos").select("id,titulo,texto").eq("id", caps[n - 1].id).maybeSingle();
+    var rc = await db.from("capitulos").select("id,titulo,texto,imagem_url").eq("id", caps[n - 1].id).maybeSingle();
     if (token !== tokenRota) return;
     if (!rc.data) {
         location.hash = "livro-" + h.id;
@@ -2152,6 +2304,17 @@ async function prepararLeitor(token) {
 
     var area = pegar("lerTexto");
     area.innerHTML = "";
+    var imagemCapitulo = imagemSegura(c.imagem_url || "");
+    if (imagemCapitulo) {
+        var figura = criar("div", "capitulo-imagem-leitura");
+        var imagem = document.createElement("img");
+        imagem.src = imagemCapitulo;
+        imagem.alt = "Imagem do capítulo";
+        imagem.style.cssText = "display:block;width:100%;max-height:620px;object-fit:contain;border-radius:10px;margin:0 auto 18px;cursor:pointer";
+        imagem.addEventListener("click", function () { abrirImagemCapitulo(imagemCapitulo); });
+        figura.appendChild(imagem);
+        area.appendChild(figura);
+    }
     var pref = lerConfig();
     area.className = "leitura-texto tam-" + pref.tamanho + " fonte-" + pref.fonte + " leitura-bloqueada";
     var linhas = (c.texto || "").split("\n");
