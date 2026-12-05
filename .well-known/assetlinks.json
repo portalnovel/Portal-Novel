@@ -1,1 +1,11 @@
+[{
+  "relation": ["delegate_permission/common.handle_all_urls"],
+  "target": {
+    "namespace": "android_app",
+    "package_name": "br.com.portalnovel.app",
+    "sha256_cert_fingerprints": [
+      "AC:C8:5D:46:E8:3F:92:F8:25:8C:34:E8:DA:D9:78:D2:5D:1C:56:DB:8B:04:80:AB:BB:0A:31:07:09:3E:F4:05"
+    ]
+  }
+}]
 
