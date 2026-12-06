@@ -1,0 +1,186 @@
+name: Gerar páginas de prévia das histórias
+
+# Cria uma página por história publicada (h/ID.html) com título, sinopse e a capa em formato
+# de cartão. É isso que o WhatsApp, o Telegram etc. leem quando alguém compartilha o link.
+# Roda sozinho a cada 15 minutos e só grava no repositório quando algo mudou.
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: previa-historias
+  cancel-in-progress: false
+
+jobs:
+  gerar:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Baixar o repositório
+        uses: actions/checkout@v4
+
+      - name: Instalar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Instalar Pillow (imagens)
+        run: pip install pillow
+
+      - name: Gerar as páginas
+        run: |
+          cat > /tmp/gerar.py <<'PYEOF'
+          import base64, html, io, json, os, re, shutil, urllib.parse, urllib.request
+          from PIL import Image, ImageFilter
+
+          SITE = "https://portalnovel.com.br"
+          SUPABASE = "https://fcqpmvwgujwjuxksrtsi.supabase.co"
+          CHAVE = "sb_publishable_mDSMdIZL5e0apM5i35S7lQ_6kkGkfxP"   # chave pública (a mesma do site)
+          ESCONDER_CAPA_18 = True   # histórias 18+ usam a imagem padrão do site na prévia, não a capa
+          PASTA = "h"
+
+
+          def buscar(caminho):
+              req = urllib.request.Request(SUPABASE + "/rest/v1/" + caminho, headers={"apikey": CHAVE})
+              with urllib.request.urlopen(req, timeout=60) as r:
+                  return json.loads(r.read().decode("utf-8"))
+
+
+          def abrir_capa(texto):
+              m = re.match(r"^data:image/(jpeg|png|webp|gif);base64,(.+)$", texto or "", re.S)
+              if not m:
+                  return None
+              try:
+                  return Image.open(io.BytesIO(base64.b64decode(m.group(2)))).convert("RGB")
+              except Exception:
+                  return None
+
+
+          def montar_cartao(capa):
+              """Cartão 1200x630: capa nítida no centro, sobre a própria capa borrada e escurecida."""
+              L, A = 1200, 630
+              esc = max(L / capa.width, A / capa.height)
+              fundo = capa.resize((int(capa.width * esc) + 1, int(capa.height * esc) + 1))
+              x, y = (fundo.width - L) // 2, (fundo.height - A) // 2
+              fundo = fundo.crop((x, y, x + L, y + A)).filter(ImageFilter.GaussianBlur(28))
+              fundo = Image.blend(fundo, Image.new("RGB", (L, A), (17, 17, 17)), 0.55)
+              alt = 540
+              larg = min(int(capa.width * alt / capa.height), 1000)
+              fundo.paste(capa.resize((larg, alt)), ((L - larg) // 2, (A - alt) // 2))
+              return fundo
+
+
+          def cortar(texto, n):
+              texto = re.sub(r"\s+", " ", texto or "").strip()
+              return texto if len(texto) <= n else texto[: n - 1].rstrip() + "…"
+
+
+          def pagina(h, autor, imagem, larg, alt):
+              id_ = h["id"]
+              url = f"{SITE}/{PASTA}/{id_}.html"
+              titulo = h.get("titulo") or "História"
+              partes = ["por " + autor] if autor else []
+              sin = cortar(h.get("sinopse"), 200)
+              desc = " · ".join(partes + ([sin] if sin else [])) or "Leia no Portal Novel."
+              e = html.escape
+              destino = f"/#livro-{id_}"
+              return f"""<!doctype html>
+          <html lang="pt-BR">
+          <head>
+          <meta charset="utf-8">
+          <meta name="viewport" content="width=device-width, initial-scale=1">
+          <title>{e(titulo)} · Portal Novel</title>
+          <meta name="description" content="{e(desc)}">
+          <link rel="canonical" href="{url}">
+          <meta property="og:type" content="website">
+          <meta property="og:site_name" content="Portal Novel">
+          <meta property="og:locale" content="pt_BR">
+          <meta property="og:title" content="{e(titulo)}">
+          <meta property="og:description" content="{e(desc)}">
+          <meta property="og:url" content="{url}">
+          <meta property="og:image" content="{imagem}">
+          <meta property="og:image:width" content="{larg}">
+          <meta property="og:image:height" content="{alt}">
+          <meta name="twitter:card" content="summary_large_image">
+          <meta name="twitter:title" content="{e(titulo)}">
+          <meta name="twitter:description" content="{e(desc)}">
+          <meta name="twitter:image" content="{imagem}">
+          <script>location.replace("{destino}");</script>
+          </head>
+          <body style="font-family:sans-serif;background:#111;color:#fff;text-align:center;padding:40px">
+          <noscript><p><a style="color:#FF5E62" href="{destino}">Abrir "{e(titulo)}" no Portal Novel</a></p></noscript>
+          </body>
+          </html>
+          """
+
+
+          def gravar(caminho, conteudo):
+              if isinstance(conteudo, str):
+                  conteudo = conteudo.encode("utf-8")
+              if os.path.exists(caminho) and open(caminho, "rb").read() == conteudo:
+                  return False
+              os.makedirs(os.path.dirname(caminho), exist_ok=True)
+              open(caminho, "wb").write(conteudo)
+              return True
+
+
+          def gerar(historias, nomes, destino=PASTA):
+              vivos = set()
+              for h in historias:
+                  id_ = int(h["id"])
+                  vivos.add(id_)
+                  adulta = (h.get("idade") or 0) and int(re.sub(r"\D", "", str(h["idade"])) or 0) >= 18
+                  imagem, larg, alt = SITE + "/og-image.png", 1200, 630
+                  capa = None if (adulta and ESCONDER_CAPA_18) else abrir_capa(h.get("capa"))
+                  if capa:
+                      cartao = montar_cartao(capa)
+                      buf = io.BytesIO()
+                      cartao.save(buf, "JPEG", quality=85, optimize=True)
+                      gravar(f"{destino}/{id_}.jpg", buf.getvalue())
+                      imagem = f"{SITE}/{PASTA}/{id_}.jpg"
+                  elif os.path.exists(f"{destino}/{id_}.jpg"):
+                      os.remove(f"{destino}/{id_}.jpg")
+                  autor = nomes.get(h.get("autor_id"), "")
+                  gravar(f"{destino}/{id_}.html", pagina(h, autor, imagem, larg, alt))
+              # remove páginas de histórias despublicadas ou apagadas
+              if os.path.isdir(destino):
+                  for nome in os.listdir(destino):
+                      m = re.match(r"^(\d+)\.(html|jpg)$", nome)
+                      if m and int(m.group(1)) not in vivos:
+                          os.remove(os.path.join(destino, nome))
+              return vivos
+
+
+          def principal():
+              historias = buscar("historias?select=id,titulo,sinopse,capa,idade,autor_id&publicada=eq.true&order=id.asc")
+              ids = sorted({h["autor_id"] for h in historias if h.get("autor_id")})
+              nomes = {}
+              if ids:
+                  lista = ",".join(ids)
+                  for p in buscar("perfis?select=id,nome,usuario&id=in.(" + urllib.parse.quote(lista, safe=",-") + ")"):
+                      nomes[p["id"]] = p.get("nome") or p.get("usuario") or ""
+              vivos = gerar(historias, nomes)
+              print("Histórias publicadas:", len(vivos))
+
+
+          if __name__ == "__main__":
+              principal()
+          PYEOF
+          python3 /tmp/gerar.py
+
+      - name: Salvar no repositório se mudou
+        run: |
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git add -A h
+          if git diff --cached --quiet; then
+            echo "Nada mudou."
+          else
+            git commit -m "Atualizar páginas de prévia das histórias"
+            git pull --rebase
+            git push
+          fi
